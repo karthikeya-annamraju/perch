@@ -1,0 +1,8 @@
+.DS_Store
+build/
+DerivedData/
+xcuserdata/
+*.profraw
+*.store-shm
+*.store-wal
+dist/
