@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 (22 December 2026)
+
+- Perch has an app icon: a round yellow bird sitting on the day line
+
 ## 0.5.0 (22 December 2026)
 
 - **Lists:** type `#home` to file a task, and switch lists along the bottom or with `⌘1` to `⌘9`. New lists are made as you type and can be renamed, recoloured or deleted

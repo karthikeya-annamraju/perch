@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/icon.png" width="128" alt="Perch icon: a round yellow bird sitting on a line">
+
 # Perch
 
 **A to-do list that lives in your Mac's menu bar.**
