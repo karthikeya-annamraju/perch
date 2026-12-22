@@ -98,3 +98,7 @@ Tasks are stored in `~/Library/Application Support/Perch`.
 - [ ] Settings, start at login, automatic backups
 
 See [PLAN.md](PLAN.md) for the full plan and [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
+
+## Licence
+
+[MIT](LICENSE)
