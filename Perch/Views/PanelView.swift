@@ -14,6 +14,9 @@ struct PanelView: View {
                 .frame(height: PanelLayout.dayLine, alignment: .top)
             quickAdd
                 .entrance(1, isVisible: session.isVisible)
+            if session.hasChips {
+                chips.transition(.opacity.combined(with: .offset(y: -6)))
+            }
             if let error = session.store.saveError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
@@ -42,7 +45,9 @@ struct PanelView: View {
                 TaskListView(session: session)
             }
             .entrance(2, isVisible: session.isVisible)
+            if !session.store.lists.isEmpty { ListBar(session: session) }
         }
+        .animation(Motion.move, value: session.hasChips)
         .frame(width: PanelLayout.width)
         .frame(maxHeight: .infinity, alignment: .top)
         .clipShape(.rect(cornerRadius: PanelLayout.corner))
@@ -51,6 +56,12 @@ struct PanelView: View {
         .ignoresSafeArea()
         .onChange(of: session.openCount, initial: true) { isInputFocused = true }
         .onChange(of: session.editing) { _, editing in
+            if editing == nil { isInputFocused = true }
+        }
+        .onChange(of: session.detail) { _, detail in
+            if detail == nil, session.editing == nil { isInputFocused = true }
+        }
+        .onChange(of: session.editingList) { _, editing in
             if editing == nil { isInputFocused = true }
         }
     }
@@ -98,7 +109,7 @@ struct PanelView: View {
 
     private var quickAdd: some View {
         HStack(spacing: 10) {
-            TextField("What needs doing?", text: $session.input)
+            TextField(session.filter.map { "Add to \($0.name)…" } ?? "What needs doing?", text: $session.input)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16))
                 .focused($isInputFocused)
@@ -106,21 +117,50 @@ struct PanelView: View {
                     session.submit()
                     isInputFocused = true
                 }
-            if let schedule = session.draft.schedule {
-                DateChip(schedule: schedule, now: session.now) { session.ignoreDate() }
-                    .transition(.scale(scale: 0.7, anchor: .trailing).combined(with: .opacity))
-            } else if session.input.isEmpty, let shortcut = KeyboardShortcuts.getShortcut(for: .togglePanel) {
+            if session.input.isEmpty, let shortcut = KeyboardShortcuts.getShortcut(for: .togglePanel) {
                 Text(shortcut.description)
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
                     .transition(.opacity)
             }
         }
-        .animation(Motion.pop, value: session.draft.schedule)
+        .animation(Motion.move, value: session.input.isEmpty)
         .frame(height: 40)
         .overlay(alignment: .bottom) { inkLine }
         .padding(.horizontal, PanelLayout.inset)
         .frame(height: PanelLayout.quickAdd, alignment: .top)
+    }
+
+    /// What was understood from the typed text.
+    private var chips: some View {
+        let draft = session.draft
+        let pop = AnyTransition.scale(scale: 0.7, anchor: .leading).combined(with: .opacity)
+        return HStack(spacing: 6) {
+            if let schedule = draft.schedule {
+                TokenChip(text: DueText().full(schedule, now: session.now), symbol: schedule.repeats == nil ? nil : "repeat",
+                          help: (schedule.repeats.map { "Repeats \($0.label). " } ?? "") + "Click if this isn’t a date") { session.ignore(.date) }
+                    .transition(pop)
+            }
+            if let suggestion = session.suggestedList {
+                TokenChip(text: "\(suggestion.name)  ⇥", dot: Theme.listColor(suggestion.color), color: Theme.listColor(suggestion.color),
+                          help: "Press Tab to use this list") { session.acceptSuggestion() }
+                    .transition(pop)
+            } else if let name = draft.listName {
+                let list = session.store.list(named: name)
+                let color = list.map { Theme.listColor($0.color) } ?? .secondary
+                TokenChip(text: list?.name ?? "New list: \(name)", dot: color, color: color, help: "Click if this isn’t a list") { session.ignore(.list) }
+                    .transition(pop)
+            }
+            if let priority = draft.priority {
+                TokenChip(text: priority.label, symbol: priority.symbol, color: priority == .high ? Theme.accent : .secondary,
+                          help: "Click if this isn’t a priority") { session.ignore(.priority) }
+                    .transition(pop)
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(Motion.pop, value: draft)
+        .padding(.horizontal, PanelLayout.inset)
+        .frame(height: PanelLayout.chips, alignment: .top)
     }
 
     /// A hairline that fills with colour once you start typing.
@@ -135,9 +175,9 @@ struct PanelView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(session.isDayDone ? "That’s everything." : "Nothing on your list.")
+            Text(session.isDayDone ? "That’s everything." : session.filter.map { "Nothing in \($0.name)." } ?? "Nothing on your list.")
                 .font(.system(size: 14, weight: .medium))
-            Text("Try “Pay rent tomorrow 6pm” or “Gym every monday”")
+            Text("Try “Pay rent tomorrow 6pm #home !high”")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         }
@@ -147,35 +187,33 @@ struct PanelView: View {
     }
 }
 
-/// Shows what was understood from the typed text. Click it to treat those words as plain text.
-struct DateChip: View {
-    let schedule: Schedule
-    let now: Date
-    let dismiss: () -> Void
+/// One thing recognised in the typed text. Click it to treat those words as plain text.
+struct TokenChip: View {
+    let text: String
+    var symbol: String?
+    var dot: Color?
+    var color = Theme.accent
+    let help: String
+    let action: () -> Void
     @State private var isHovering = false
 
     var body: some View {
-        Button(action: dismiss) {
-            HStack(spacing: 4) {
-                if isHovering {
-                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
-                } else if schedule.repeats != nil {
-                    Image(systemName: "repeat").font(.system(size: 9, weight: .semibold))
-                }
-                Text(DueText().full(schedule, now: now))
-                    .contentTransition(.numericText())
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
+                if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
+                Text(text).contentTransition(.numericText()).lineLimit(1)
             }
             .font(.system(size: 12, weight: .medium).monospacedDigit())
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(color)
             .padding(.horizontal, 9)
-            .frame(height: 24)
-            .background(Theme.accent.opacity(0.14), in: .rect(cornerRadius: 7))
+            .frame(height: 23)
+            .background(color.opacity(isHovering ? 0.24 : 0.14), in: .rect(cornerRadius: 7))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .fixedSize()
         .onHover { isHovering = $0 }
-        .help((schedule.repeats.map { "Repeats \($0.label). " } ?? "") + "Click if this isn’t a date")
+        .help(help)
     }
 }
 

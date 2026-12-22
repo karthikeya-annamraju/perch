@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 (22 December 2026)
+
+- **Lists:** type `#home` to file a task, and switch lists along the bottom or with `⌘1` to `⌘9`. New lists are made as you type and can be renamed, recoloured or deleted
+- **Priority:** type `!high`, `!medium` or `!low`
+- **Notes:** each task has room for them
+- **Details:** press `→` on a task, or click its arrow, for date, priority, list and notes in one place
+- Delete buttons are a soft red
+- Fixed square grey edges showing behind the panel's rounded corners
+- The panel no longer grows taller than a small screen
+
 ## 0.4.0 (22 December 2026)
 
 First version, covering the first four steps of the plan.

@@ -2,8 +2,10 @@ import Foundation
 import Observation
 
 /// Keys the panel acts on itself. Everything else goes to the text field.
-enum PanelKey {
-    case up, down, space, enter, delete, escape, undo, redo, today, other
+enum PanelKey: Equatable {
+    case up, down, left, right, space, enter, delete, escape, tab, undo, redo, today, other
+    /// 1 shows everything, 2 onwards are the lists in order.
+    case list(Int)
 }
 
 struct TaskGroup: Identifiable {
@@ -18,7 +20,7 @@ struct TaskGroup: Identifiable {
 final class PanelSession {
     let store: TaskStore
     let calendar: Calendar
-    private let parser: DateParser
+    private let parser: TaskParser
     private let clock: () -> Date
     /// How long a finished task stays in place so its tick can be seen.
     private let settleTime: Duration
@@ -27,7 +29,7 @@ final class PanelSession {
         didSet { if input != oldValue { readInput() } }
     }
     private(set) var draft = ParsedTask(title: "")
-    private var ignoresDate = false
+    private var ignoring: Set<TaskParser.Token> = []
 
     var editText = ""
     var showsCompleted = false
@@ -35,7 +37,13 @@ final class PanelSession {
     var reminderNotice: String?
     private(set) var selection: UUID?
     private(set) var editing: UUID?
-    private(set) var rescheduling: UUID?
+    /// The task whose details are unfolded.
+    private(set) var detail: UUID?
+    var notesText = ""
+    var isWritingNotes = false
+    private(set) var editingList: UUID?
+    var listNameText = ""
+    private var filterID: UUID?
     private(set) var lastAdded: UUID?
     private(set) var settling: Set<UUID> = []
     @ObservationIgnored private var settleTimers: [UUID: Task<Void, Never>] = [:]
@@ -50,30 +58,37 @@ final class PanelSession {
         self.calendar = calendar
         self.settleTime = settleTime
         self.clock = clock
-        parser = DateParser(calendar: calendar, locale: locale)
+        parser = TaskParser(dates: DateParser(calendar: calendar, locale: locale))
         now = clock()
     }
 
     // MARK: What to show
 
     var groups: [TaskGroup] {
-        let tasks = store.open + store.completed.filter { settling.contains($0.id) }
+        let tasks = (store.open + store.completed.filter { settling.contains($0.id) }).filter(isInFilter)
         let bySection = Dictionary(grouping: tasks) { TaskSection($0.schedule, now: now, calendar: calendar) }
         return TaskSection.allCases.compactMap { section in
             bySection[section].map { TaskGroup(section: section, tasks: $0.sorted(by: Self.comesFirst)) }
         }
     }
 
-    var finished: [TaskItem] { store.completed.filter { !settling.contains($0.id) } }
+    var finished: [TaskItem] { store.completed.filter { !settling.contains($0.id) && isInFilter($0) } }
+
+    /// The list being shown, or nil for everything.
+    var filter: ListItem? { store.list(filterID) }
+
+    private func isInFilter(_ task: TaskItem) -> Bool { filter.map { $0.id == task.listID } ?? true }
 
     /// Overdue tasks count too: they still need doing today.
-    var leftToday: Int {
-        store.open.count { [.overdue, .today].contains(TaskSection($0.schedule, now: now, calendar: calendar)) }
+    var leftToday: Int { store.open.count { isInFilter($0) && needsDoingToday($0) } }
+
+    private func needsDoingToday(_ task: TaskItem) -> Bool {
+        [.overdue, .today].contains(TaskSection(task.schedule, now: now, calendar: calendar))
     }
 
     var isDayDone: Bool {
         leftToday == 0 && store.completed.contains { task in
-            guard let done = task.completedAt, task.schedule != nil else { return false }
+            guard let done = task.completedAt, task.schedule != nil, isInFilter(task) else { return false }
             return calendar.isDate(done, inSameDayAs: now)
         }
     }
@@ -83,7 +98,7 @@ final class PanelSession {
     }
 
     var menuBarState: MenuBarState {
-        let left = leftToday
+        let left = store.open.count(where: needsDoingToday) // the icon ignores the list being shown
         guard left > 0 else { return .clear }
         let isLate = store.open.contains { $0.schedule?.isOverdue(at: now, calendar: calendar) == true }
         return isLate ? .late(left) : .waiting(left)
@@ -92,17 +107,17 @@ final class PanelSession {
     /// Tasks with a time today, for the day line.
     var timedToday: [TaskItem] {
         (store.open + store.completed).filter { task in
-            task.hasTime && task.dueDate.map { calendar.isDate($0, inSameDayAs: now) } == true
+            isInFilter(task) && task.hasTime && task.dueDate.map { calendar.isDate($0, inSameDayAs: now) } == true
         }
     }
 
-    /// Timed tasks in order, then the rest of that day, then by when they were added.
+    /// Timed tasks in order, then the rest of that day by priority, then by when they were added.
     private static func comesFirst(_ a: TaskItem, _ b: TaskItem) -> Bool {
         if let x = a.dueDate, let y = b.dueDate {
             if a.hasTime != b.hasTime, Calendar.current.isDate(x, inSameDayAs: y) { return a.hasTime }
             if x != y { return x < y }
         }
-        return (a.sortOrder, a.createdAt) < (b.sortOrder, b.createdAt)
+        return (-a.priority.rank, a.sortOrder, a.createdAt) < (-b.priority.rank, b.sortOrder, b.createdAt)
     }
 
     // MARK: Opening and closing
@@ -118,7 +133,8 @@ final class PanelSession {
 
     func panelWillClose() {
         commitEdit()
-        rescheduling = nil
+        commitListEdit()
+        closeDetail()
     }
 
     func panelDidClose() {
@@ -135,18 +151,34 @@ final class PanelSession {
     // MARK: Adding
 
     private func readInput() {
-        if input.isEmpty { ignoresDate = false }
-        draft = ignoresDate ? ParsedTask(title: input) : parser.parse(input, now: now)
+        if input.isEmpty { ignoring = [] }
+        draft = parser.parse(input, now: now, ignoring: ignoring)
     }
 
     /// For when a word like "Friday" was part of the title.
-    func ignoreDate() {
-        ignoresDate = true
+    func ignore(_ token: TaskParser.Token) {
+        ignoring.insert(token)
         readInput()
     }
 
+    var hasChips: Bool { draft.schedule != nil || draft.listName != nil || draft.priority != nil }
+
+    /// An existing list that a half-typed `#wor` could mean. Tab accepts it.
+    var suggestedList: ListItem? {
+        guard !ignoring.contains(.list), let partial = TaskParser.unfinishedList(in: input), store.list(named: partial) == nil else { return nil }
+        return store.lists.first { $0.name.lowercased().hasPrefix(partial.lowercased()) }
+    }
+
+    func acceptSuggestion() {
+        guard let list = suggestedList, let partial = TaskParser.unfinishedList(in: input) else { return }
+        input = String(input.dropLast(partial.count)) + list.name + " "
+    }
+
     func submit() {
-        guard let id = store.add(draft.title, schedule: draft.schedule) else { return }
+        guard let id = store.add(draft.title, schedule: draft.schedule, listName: draft.listName, listID: filter?.id,
+                                 priority: draft.priority ?? .none) else { return }
+        // Never let a new task vanish into a list that isn't showing.
+        if filter != nil, let list = store.open.first(where: { $0.id == id })?.listID { filterID = list }
         lastAdded = id
         input = ""
         selection = nil
@@ -156,13 +188,13 @@ final class PanelSession {
 
     func select(_ id: UUID) {
         if editing != id { commitEdit() }
-        if rescheduling != id { rescheduling = nil }
+        if detail != id { closeDetail() }
         selection = id
     }
 
     func toggle(_ id: UUID) {
         commitEdit()
-        rescheduling = nil
+        closeDetail()
         now = clock()
         if settling.remove(id) != nil {
             settleTimers.removeValue(forKey: id)?.cancel()
@@ -185,14 +217,14 @@ final class PanelSession {
 
     func delete(_ id: UUID) {
         if editing == id { cancelEdit() }
-        rescheduling = nil
+        closeDetail()
         moveSelectionOff(id)
         store.delete(id)
     }
 
     func undo() {
         cancelEdit()
-        rescheduling = nil
+        closeDetail()
         settling = []
         store.undo()
         dropStaleSelection()
@@ -200,7 +232,7 @@ final class PanelSession {
 
     func redo() {
         cancelEdit()
-        rescheduling = nil
+        closeDetail()
         store.redo()
         dropStaleSelection()
     }
@@ -252,14 +284,32 @@ final class PanelSession {
         var id: Self { self }
     }
 
-    func toggleRescheduling(_ id: UUID) {
+    func toggleDetail(_ id: UUID) {
+        let isClosing = detail == id
         commitEdit()
+        closeDetail()
+        guard let task = store.open.first(where: { $0.id == id }) else { return }
         selection = id
-        rescheduling = rescheduling == id ? nil : id
+        guard !isClosing else { return }
+        notesText = task.notes
+        detail = id
+    }
+
+    /// Notes are saved on the way out, however the details are closed.
+    func closeDetail() {
+        guard detail != nil else { return }
+        commitNotes()
+        isWritingNotes = false
+        detail = nil
+    }
+
+    func commitNotes() {
+        guard let id = detail else { return }
+        store.setNotes(id, to: notesText.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     func reschedule(_ id: UUID, to choice: DateChoice) {
-        rescheduling = nil
+        closeDetail()
         guard let task = store.open.first(where: { $0.id == id }) else { return }
         now = clock()
         let day: Date? = switch choice {
@@ -279,11 +329,47 @@ final class PanelSession {
         })
     }
 
+    // MARK: Lists
+
+    func show(list id: UUID?) {
+        commitEdit()
+        commitListEdit()
+        closeDetail()
+        filterID = id
+        dropStaleSelection()
+    }
+
+    /// Selects a task even if the list being shown would hide it.
+    func reveal(_ id: UUID) {
+        if !visible.contains(where: { $0.id == id }) { show(list: nil) }
+        select(id)
+    }
+
+    func beginListEdit(_ id: UUID) {
+        commitEdit()
+        closeDetail()
+        guard let list = store.list(id) else { return }
+        listNameText = list.name
+        editingList = id
+    }
+
+    func commitListEdit() {
+        guard let id = editingList else { return }
+        editingList = nil
+        store.renameList(id, to: listNameText)
+    }
+
+    func deleteList(_ id: UUID) {
+        editingList = nil
+        filterID = nil
+        store.deleteList(id)
+    }
+
     // MARK: Editing in place
 
     func beginEdit(_ id: UUID) {
         commitEdit()
-        rescheduling = nil
+        closeDetail()
         guard let task = visible.first(where: { $0.id == id }) else { return }
         editText = task.title
         selection = id
@@ -293,9 +379,16 @@ final class PanelSession {
     /// The task as it will be saved. Typing a new date moves it; a date already in the title is left as text.
     var editDraft: ParsedTask? {
         guard let id = editing, let task = visible.first(where: { $0.id == id }) else { return nil }
-        let parsed = parser.parse(editText, now: now)
-        guard var schedule = parsed.schedule, parser.parse(task.title, now: now).schedule == nil else {
-            return ParsedTask(title: editText, schedule: task.schedule)
+        let original = parser.parse(task.title, now: now)
+        var literal: Set<TaskParser.Token> = []
+        if original.schedule != nil { literal.insert(.date) }
+        if original.listName != nil { literal.insert(.list) }
+        if original.priority != nil { literal.insert(.priority) }
+
+        var parsed = parser.parse(editText, now: now, ignoring: literal)
+        guard var schedule = parsed.schedule else {
+            parsed.schedule = task.schedule
+            return parsed
         }
         if let current = task.schedule {
             if !parsed.namesDay, schedule.repeats == nil {
@@ -308,14 +401,15 @@ final class PanelSession {
                 schedule.repeatDay = rule == .monthly ? calendar.component(.day, from: schedule.date) : nil
             }
         }
-        return ParsedTask(title: parsed.title, schedule: schedule, namesDay: parsed.namesDay)
+        parsed.schedule = schedule
+        return parsed
     }
 
     func commitEdit() {
         guard let id = editing else { return }
         let result = editDraft
         editing = nil
-        if let result { store.edit(id, title: result.title, schedule: result.schedule) }
+        if let result { store.edit(id, title: result.title, schedule: result.schedule, listName: result.listName, priority: result.priority) }
     }
 
     func cancelEdit() { editing = nil }
@@ -329,7 +423,34 @@ final class PanelSession {
             cancelEdit()
             return true
         }
+        if editingList != nil {
+            guard key == .escape else { return false }
+            editingList = nil
+            return true
+        }
+        if isWritingNotes {
+            guard key == .escape else { return false }
+            closeDetail()
+            return true
+        }
         switch key {
+        case .tab:
+            guard suggestedList != nil else { return false }
+            acceptSuggestion()
+            return true
+        case .list(let number):
+            guard number > 1 else { show(list: nil); return true }
+            guard number - 2 < store.lists.count else { return false }
+            show(list: store.lists[number - 2].id)
+            return true
+        case .right:
+            guard let selection else { return false }
+            if detail != selection { toggleDetail(selection) }
+            return true
+        case .left:
+            guard detail != nil else { return selection != nil }
+            closeDetail()
+            return true
         case .down:
             moveSelection(by: 1)
             return true
@@ -351,12 +472,12 @@ final class PanelSession {
             }
             return true
         case .escape:
-            guard rescheduling != nil else { return false }
-            rescheduling = nil
+            guard detail != nil else { return false }
+            closeDetail()
             return true
         case .other:
             selection = nil // typing goes back to adding a task
-            rescheduling = nil
+            closeDetail()
             return false
         }
     }
@@ -366,7 +487,7 @@ final class PanelSession {
     }
 
     private func moveSelection(by step: Int) {
-        rescheduling = nil
+        closeDetail()
         let ids = visible.map(\.id)
         guard let selection, let index = ids.firstIndex(of: selection) else {
             if step > 0 { selection = ids.first }

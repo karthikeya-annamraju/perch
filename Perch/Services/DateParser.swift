@@ -5,6 +5,8 @@ struct ParsedTask: Equatable {
     var schedule: Schedule?
     /// False when only a time was given, so an edit can keep the task's existing day.
     var namesDay = false
+    var listName: String?
+    var priority: Priority?
 }
 
 /// Finds a due date in a typed sentence: "Pay rent tomorrow 6pm", "Gym every monday at 7".

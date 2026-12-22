@@ -48,7 +48,7 @@ struct TaskListView: View {
     private var arrangement: [String] {
         session.groups.flatMap { group in ["\(group.id)"] + group.tasks.map(\.id.uuidString) }
             + ["done"] + (session.showsCompleted ? session.finished.map(\.id.uuidString) : [])
-            + ["\(session.finished.isEmpty)", session.rescheduling?.uuidString ?? ""]
+            + ["\(session.finished.isEmpty)", session.detail?.uuidString ?? ""]
     }
 
     private func row(_ task: TaskItem, in section: TaskSection?) -> some View {

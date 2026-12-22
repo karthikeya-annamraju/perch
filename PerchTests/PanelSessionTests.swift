@@ -101,7 +101,7 @@ struct PanelSessionTests {
         let s = try session()
         s.input = "Watch Black Friday"
         #expect(s.draft.schedule != nil)
-        s.ignoreDate()
+        s.ignore(.date)
         s.submit()
         #expect(s.store.open.map(\.title) == ["Watch Black Friday"])
         #expect(s.store.open.first?.schedule == nil)

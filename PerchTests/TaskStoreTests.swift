@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 func makeStore() throws -> TaskStore {
-    try TaskStore(container: ModelContainer(for: TaskItem.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)))
+    try TaskStore(container: ModelContainer(for: TaskItem.self, ListItem.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true)))
 }
 
 @MainActor
@@ -93,6 +93,7 @@ struct TaskStoreTests {
         #expect(store.open.map(\.title) == ["Old open task"])
         #expect(store.completed.map(\.title) == ["Old done task"])
         #expect(store.open.first?.schedule == nil)
+        #expect(store.lists.isEmpty)
         store.add("New", schedule: Schedule(date: at("2026-12-25 18:00"), hasTime: true, repeats: .monthly, repeatDay: 25))
         #expect(store.saveError == nil)
 

@@ -16,7 +16,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     init(session: PanelSession) {
         self.session = session
         hosting = NSHostingView(rootView: PanelView(session: session))
-        panel = FloatingPanel(contentView: hosting)
+        panel = FloatingPanel(contentView: RoundedView(hosting))
         super.init()
 
         panel.delegate = self
@@ -39,7 +39,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     /// Opens the panel on one task, for when its reminder is clicked.
     func show(_ id: UUID) {
         if !isOpen { open() }
-        session.select(id)
+        session.reveal(id)
     }
 
     func togglePanel() { isOpen ? close() : open() }
@@ -114,6 +114,8 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             context.timingFunction = Motion.windowTiming
             panel.animator().alphaValue = 1
             panel.animator().setFrame(frame, display: true)
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated { self?.panel.invalidateShadow() }
         }
     }
 
@@ -136,17 +138,21 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// The window's shadow is traced from its contents, so it has to be redrawn as the shape changes.
+    func windowDidResize(_ notification: Notification) { panel.invalidateShadow() }
+
     func windowDidResignKey(_ notification: Notification) { close() }
 
     // MARK: Placement
 
     /// Below the icon and kept on screen. The top edge stays put as the content grows.
     private func targetFrame() -> NSRect {
-        let size = NSSize(width: PanelLayout.width, height: PanelLayout.height(for: session))
         let icon = statusItem.button?.window?.frame ?? .zero
         let screen = statusItem.button?.window?.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? .zero
         let margin: CGFloat = 8
+        // On a short screen the list gives up the space, since it can scroll.
+        let size = NSSize(width: PanelLayout.width, height: min(PanelLayout.height(for: session), visible.height - margin * 2))
         let x = min(max(icon.midX - size.width / 2, visible.minX + margin), visible.maxX - size.width - margin)
         return NSRect(x: x, y: visible.maxY - size.height - 6, width: size.width, height: size.height)
     }
@@ -165,6 +171,8 @@ final class StatusItemController: NSObject, NSWindowDelegate {
                     context.duration = Motion.duration
                     context.timingFunction = Motion.windowTiming
                     self.panel.animator().setFrame(frame, display: true)
+                } completionHandler: { [weak self] in
+                    MainActor.assumeIsolated { self?.panel.invalidateShadow() }
                 }
             }
         }

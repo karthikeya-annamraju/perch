@@ -30,7 +30,7 @@ final class FloatingPanel: NSPanel {
 
     // ⌘ shortcuts arrive here rather than in sendEvent.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if let key = PanelKey(event), [.undo, .redo, .today].contains(key), onKey?(key) == true { return true }
+        if let key = PanelKey(event), key.isShortcut, onKey?(key) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -40,7 +40,32 @@ final class FloatingPanel: NSPanel {
     }
 }
 
+/// Clips everything to the panel's curve. Glass casts a faint shadow of its own, which would otherwise
+/// fill the window's square corners and give the whole panel a square outline.
+final class RoundedView: NSView {
+    init(_ content: NSView) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = PanelLayout.corner
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        content.frame = bounds
+        content.autoresizingMask = [.width, .height]
+        addSubview(content)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Not used") }
+}
+
 extension PanelKey {
+    var isShortcut: Bool {
+        switch self {
+        case .undo, .redo, .today, .list: true
+        default: false
+        }
+    }
+
     init?(_ event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers.contains(.command) {
@@ -48,12 +73,18 @@ extension PanelKey {
             case ("z", .command): self = .undo
             case ("z", [.command, .shift]): self = .redo
             case ("t", .command): self = .today
+            case (let digit?, .command):
+                guard let number = Int(digit), (1...9).contains(number) else { return nil }
+                self = .list(number)
             default: return nil
             }
             return
         }
         guard modifiers.isDisjoint(with: [.control, .option]) else { return nil }
         switch event.keyCode {
+        case 48: self = .tab
+        case 123: self = .left
+        case 124: self = .right
         case 126: self = .up
         case 125: self = .down
         case 49: self = .space

@@ -11,7 +11,7 @@ struct TaskRow: View {
 
     private var isEditing: Bool { session.editing == task.id }
     private var isSelected: Bool { session.selection == task.id }
-    private var isRescheduling: Bool { session.rescheduling == task.id }
+    private var isShowingDetail: Bool { session.detail == task.id }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,11 +24,19 @@ struct TaskRow: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(task.isCompleted ? "Mark as not done" : "Mark as done")
 
+                if let symbol = task.priority.symbol, !isEditing {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(task.priority == .high && !task.isCompleted ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.secondary))
+                        .padding(.trailing, -5)
+                        .accessibilityLabel("\(task.priority.label) priority")
+                        .transition(.scale.combined(with: .opacity))
+                }
                 if isEditing { editor } else { title }
                 trailing
             }
             .frame(height: PanelLayout.row)
-            if isRescheduling { dateChoices.transition(.opacity.combined(with: .offset(y: -8))) }
+            if isShowingDetail { TaskDetail(task: task, session: session).transition(.opacity.combined(with: .offset(y: -8))) }
         }
         .padding(.horizontal, PanelLayout.rowInset)
         .background { background }
@@ -62,15 +70,15 @@ struct TaskRow: View {
             .animation(Motion.sweep(0.3, delay: task.isCompleted ? 0.1 : 0), value: task.isCompleted)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(.rect)
-            .help(task.title)
+            .help(task.notes.isEmpty ? task.title : "\(task.title)\n\n\(task.notes)")
             .onTapGesture(count: 2) { session.beginEdit(task.id) }
             .simultaneousGesture(TapGesture().onEnded { session.select(task.id) })
     }
 
     @ViewBuilder private var trailing: some View {
         if isEditing {
-            if let schedule = session.editDraft?.schedule, schedule != task.schedule {
-                Text(DueText().full(schedule, now: session.now))
+            if let changes = editPreview {
+                Text(changes)
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.accent)
                     .fixedSize()
@@ -78,27 +86,40 @@ struct TaskRow: View {
         } else if isHovering {
             HStack(spacing: 0) {
                 if !task.isCompleted {
-                    IconButton(symbol: "calendar", label: "Change date") { session.toggleRescheduling(task.id) }
+                    IconButton(symbol: isShowingDetail ? "chevron.up" : "chevron.down", label: "Date, list, priority and notes (→)") { session.toggleDetail(task.id) }
                 }
                 IconButton(symbol: "pencil", label: "Edit") { session.beginEdit(task.id) }
-                IconButton(symbol: "trash", label: "Delete") { session.delete(task.id) }
+                IconButton(symbol: "trash", label: "Delete", color: Theme.delete) { session.delete(task.id) }
             }
             .transition(.opacity)
-        } else if section != nil, let schedule = task.schedule {
-            HStack(spacing: 4) {
+        } else if section != nil {
+            HStack(spacing: 5) {
+                if !task.notes.isEmpty {
+                    Image(systemName: "text.alignleft")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Has notes")
+                }
                 if let snooze = task.snoozedUntil, snooze > session.now {
                     Image(systemName: "moon.zzz")
                         .font(.system(size: 10, weight: .medium))
                         .help("Snoozed until \(DueText().time(snooze))")
                         .accessibilityLabel("Snoozed")
                 }
-                if let rule = schedule.repeats {
+                if let rule = task.schedule?.repeats {
                     Image(systemName: "repeat")
                         .font(.system(size: 9, weight: .medium))
                         .accessibilityLabel("Repeats \(rule.label)")
                 }
-                if let due = DueText().short(schedule, now: session.now) {
+                if let due = task.schedule.flatMap({ DueText().short($0, now: session.now) }) {
                     Text(due).contentTransition(.numericText())
+                }
+                if session.filter == nil, let list = session.store.list(task.listID) {
+                    Circle().fill(Theme.listColor(list.color))
+                        .frame(width: 7, height: 7)
+                        .padding(.leading, 2)
+                        .help(list.name)
+                        .accessibilityLabel("In \(list.name)")
                 }
             }
             .font(.system(size: 12).monospacedDigit())
@@ -108,17 +129,14 @@ struct TaskRow: View {
         }
     }
 
-    private var dateChoices: some View {
-        HStack(spacing: 6) {
-            ForEach(PanelSession.DateChoice.allCases) { choice in
-                Button(choice.rawValue) { session.reschedule(task.id, to: choice) }
-                    .buttonStyle(ChoiceStyle())
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.leading, 31)
-        .padding(.bottom, 10)
-        .frame(height: PanelLayout.options)
+    /// What saving the edit would change, besides the title.
+    private var editPreview: String? {
+        guard let draft = session.editDraft else { return nil }
+        var parts: [String] = []
+        if let schedule = draft.schedule, schedule != task.schedule { parts.append(DueText().full(schedule, now: session.now)) }
+        if let name = draft.listName { parts.append("#\(session.store.list(named: name)?.name ?? name)") }
+        if let priority = draft.priority { parts.append(priority.label) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var editor: some View {
@@ -168,21 +186,10 @@ private struct TickShape: Shape {
     }
 }
 
-private struct ChoiceStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 9)
-            .frame(height: 23)
-            .background(.primary.opacity(configuration.isPressed ? 0.18 : 0.08), in: .rect(cornerRadius: 7))
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
 struct IconButton: View {
     let symbol: String
     let label: String
+    var color: Color?
     let action: () -> Void
     @State private var isHovering = false
 
@@ -190,7 +197,7 @@ struct IconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isHovering ? .primary : .secondary)
+                .foregroundStyle(color.map { AnyShapeStyle($0.opacity(isHovering ? 1 : 0.8)) } ?? AnyShapeStyle(isHovering ? .primary : .secondary))
                 .frame(width: 25, height: 25)
                 .contentShape(.rect)
         }

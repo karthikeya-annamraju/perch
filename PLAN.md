@@ -53,7 +53,7 @@ An icon lives in the menu bar, at the top right of the screen near the clock. Cl
 
 **Reminders:** a notification at the due time, for tasks that have one, with Done, Snooze 1 hour and Tomorrow buttons
 
-**Lists:** your own, such as Work, Home or Ideas, each with a colour and symbol
+**Lists:** your own, such as Work, Home or Ideas, each with a colour
 
 **Keyboard:** `↑↓` move, `Space` complete, `Return` edit, `⌘T` due today, `⌘Z` undo, `Esc` close
 
@@ -111,7 +111,7 @@ Accounts, sharing, web version, attachments, complex projects. Each would slow d
 
 - **Size:** about 380 pt wide; height grows with content, then scrolls
 - **Type:** SF Pro Expanded for the header, SF Pro for tasks
-- **Colour:** neutral base plus your accent. Red is used only for overdue, so it always means something
+- **Colour:** neutral base plus your accent. Strong red is used only for overdue. Delete buttons get a softer red
 - **Motion:** the panel springs from the icon; completing a task fills the circle, draws the tick, and slides the row away
 - **Reward:** clearing the day gets a short, quiet celebration. Sound is optional
 - **Dark and light** both designed properly, and the Reduce Motion and Reduce Transparency settings respected

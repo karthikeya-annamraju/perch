@@ -15,6 +15,9 @@ final class TaskItem {
     var repeatRule: String?
     var repeatDay: Int?
     var snoozedUntil: Date?
+    var listID: UUID?
+    var priorityLevel: Int = 0
+    var notes: String = ""
 
     init(_ snapshot: TaskSnapshot) {
         id = snapshot.id
@@ -24,9 +27,17 @@ final class TaskItem {
         sortOrder = snapshot.sortOrder
         schedule = snapshot.schedule
         snoozedUntil = snapshot.snoozedUntil
+        listID = snapshot.listID
+        priority = snapshot.priority
+        notes = snapshot.notes
     }
 
     var isCompleted: Bool { completedAt != nil }
+
+    var priority: Priority {
+        get { Priority(rawValue: priorityLevel) ?? .none }
+        set { priorityLevel = newValue.rawValue }
+    }
 
     var schedule: Schedule? {
         get {
@@ -43,7 +54,8 @@ final class TaskItem {
     var snapshot: TaskSnapshot {
         get {
             TaskSnapshot(id: id, title: title, createdAt: createdAt, completedAt: completedAt, sortOrder: sortOrder,
-                         schedule: schedule, snoozedUntil: snoozedUntil)
+                         schedule: schedule, snoozedUntil: snoozedUntil,
+                         listID: listID, priority: priority, notes: notes)
         }
         set {
             title = newValue.title
@@ -52,6 +64,9 @@ final class TaskItem {
             sortOrder = newValue.sortOrder
             schedule = newValue.schedule
             snoozedUntil = newValue.snoozedUntil
+            listID = newValue.listID
+            priority = newValue.priority
+            notes = newValue.notes
         }
     }
 }
@@ -66,4 +81,7 @@ struct TaskSnapshot: Equatable {
     var schedule: Schedule?
     /// Puts off the reminder only. The due date stays, so repeats keep their usual time.
     var snoozedUntil: Date?
+    var listID: UUID?
+    var priority = Priority.none
+    var notes = ""
 }
